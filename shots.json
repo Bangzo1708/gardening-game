@@ -1,1 +1,1 @@
-[{"name":"1-cover.jpg","query":"?shot=cover&seed=7"},{"name":"2-harvest.jpg","query":"?shot=harvest&seed=7"},{"name":"3-rain.jpg","query":"?shot=rain&seed=7"},{"name":"4-winter.jpg","query":"?shot=winter&seed=7"}]
+[{"name":"1-cover.jpg","query":"?shot=cover"},{"name":"2-plant.jpg","query":"?shot=plant"},{"name":"3-harvest.jpg","query":"?shot=harvest"},{"name":"4-market.jpg","query":"?shot=market"}]

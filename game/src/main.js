@@ -1,54 +1,62 @@
-// Sunny Allotment — main: the game's front door.
-// Reads ?seed= (default 7) and ?shot= (cover, harvest, rain, winter) from
-// the URL: a shot stages a real garden by playing the rules forward, so a
-// screenshot is always a frame the game itself grew. Otherwise a fresh
-// garden opens on the title screen. The loop draws every animation frame;
-// the world only changes when the player acts or a day ends, so the garden
-// is deterministic from its seed.
-import { VIEW } from './config.js';
-import { freshWorld } from './world.js';
+// Boot and the game loop. In normal play the loop runs with requestAnimationFrame
+// and advances particles, floating texts and plant sway; with ?shot=<name> the
+// page stages one fixed scene and renders a single frozen frame, so a
+// screenshot is always the same pixels.
+import { createState } from './garden.js';
 import { drawGame } from './render.js';
-import { handleClick, handleKey } from './input.js';
+import { attachInput } from './input.js';
 import { stageShot } from './shots.js';
-import { unlockAudio } from './audio.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed') || 7) || 7;
-const shot = params.get('shot') || '';
 
-let world;
-let screen = 'title';
-let showHelp = false;
-if (shot) {
-  const staged = stageShot(shot, seed);
-  world = staged.world;
-  screen = staged.screen;
+const params = new URLSearchParams(window.location.search);
+const shotName = params.get('shot');
+
+let state;
+let shotMode = false;
+
+if (shotName) {
+  state = stageShot(shotName);
+  state.time = 1.6;
+  shotMode = true;
 } else {
-  world = freshWorld(seed);
+  state = createState();
+  state.time = 0;
+  attachInput(state, canvas, () => {
+    state = createState();
+    state.screen = 'play';
+    state.time = 0;
+  });
 }
 
-const hooks = {
-  get world() { return world; },
-  get screen() { return screen; },
-  setScreen(next) { screen = next; },
-  get showHelp() { return showHelp; },
-  setShowHelp(next) { showHelp = next; },
-};
+function tickParticles(state, dt) {
+  for (const p of state.particles) {
+    p.t += dt;
+    p.y += p.vy * dt;
+    p.x += p.vx * dt;
+  }
+  state.particles = state.particles.filter((p) => p.t < p.life);
+  for (const f of state.floats) f.t += dt;
+  state.floats = state.floats.filter((f) => f.t < 1.4);
+  if (state.messageT > 0) state.messageT -= dt;
+}
 
-canvas.addEventListener('click', (event) => handleClick(canvas, event, hooks));
-canvas.addEventListener('pointerdown', () => unlockAudio());
-window.addEventListener('keydown', (event) => { unlockAudio(); handleKey(event, hooks); });
-
-let tick = 0;
-function frame() {
-  tick += 1;
-  drawGame(ctx, world, screen, tick, showHelp);
+if (shotMode) {
+  // One frozen frame: particles and floats are drawn at their staged offsets.
+  drawGame(ctx, state);
+} else {
+  // One synchronous first frame, so the title screen is painted even where
+  // requestAnimationFrame is throttled (headless screenshots included).
+  drawGame(ctx, state);
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    state.time += dt;
+    tickParticles(state, dt);
+    drawGame(ctx, state);
+    requestAnimationFrame(frame);
+  }
   requestAnimationFrame(frame);
 }
-
-// Keep the canvas at the game's 1280x720 view; CSS scales it to the window.
-canvas.width = VIEW.width;
-canvas.height = VIEW.height;
-requestAnimationFrame(frame);

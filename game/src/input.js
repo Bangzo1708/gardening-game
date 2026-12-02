@@ -1,119 +1,148 @@
-// Sunny Allotment — input: mouse and keyboard.
-// Clicks land on beds, the toolbar, the seed list, the shop buttons and the
-// day button; keys mirror them (1-5 tools, Q W E R T seeds, Space next day,
-// S sell, M mute, H help). Coordinates are scaled from the canvas element
-// to the 1280x720 game view, so the game plays at any window size.
-import { CROPS, CROP_KEYS, CROP_KEY_FOR_SEED, TOOLS, TOOLBAR, VIEW } from './config.js';
-import { buySeed, compostAt, fertilizeAt, harvestAt, makeFertilizer, nextDay, plantAt, sellAll, waterAt } from './world.js';
-import { toggleMute } from './audio.js';
-import { bedAtPoint } from './render.js';
+// Mouse and keyboard input: tools, beds, the side panel, modals, and the
+// title / game-over screens. All hit-testing comes from render.js LAYOUT.
+import { TOOLS, bedIndexAt, toolIndexAt, seedRowAt, harvestCellAt, panelButtonAt, modalButtonAt, LAYOUT } from './render.js';
+import { useToolOnBed, endDay, setMessage } from './garden.js';
+import { buySeed, sellCrop, sellAllHarvest, sellJamu, craftJamu, fulfillOrder } from './shop.js';
+import { playSound, unlockAudio } from './audio.js';
 
-function scalePoint(canvas, event) {
+function canvasPos(event, canvas) {
   const rect = canvas.getBoundingClientRect();
   return {
-    x: (event.clientX - rect.left) * (VIEW.width / rect.width),
-    y: (event.clientY - rect.top) * (VIEW.height / rect.height),
+    x: (event.clientX - rect.left) * (canvas.width / rect.width),
+    y: (event.clientY - rect.top) * (canvas.height / rect.height),
   };
 }
 
-function inside(point, x, y, w, h) {
-  return point.x >= x && point.x <= x + w && point.y >= y && point.y <= y + h;
+function soundFor(result) {
+  if (result === 'error') return 'error';
+  if (result === 'till') return 'till';
+  if (result === 'plant') return 'plant';
+  if (result === 'water') return 'water';
+  if (result === 'harvest') return 'harvest';
+  if (result === 'coin') return 'coin';
+  if (result === 'craft') return 'craft';
+  return 'click';
 }
 
-/**
- * Handle one click. `hooks` carries the live screen state from main.js:
- * { world, screen, setScreen, showHelp, setShowHelp }.
- */
-export function handleClick(canvas, event, hooks) {
-  const world = hooks.world;
-  const point = scalePoint(canvas, event);
-  if (hooks.showHelp) {
-    hooks.setShowHelp(false);
-    return;
-  }
-  if (hooks.screen === 'title') {
-    hooks.setScreen('play');
-    return;
-  }
-  // toolbar tools
-  for (let i = 0; i < TOOLS.length; i++) {
-    const x = TOOLBAR.x + i * (TOOLBAR.width + TOOLBAR.gap);
-    if (inside(point, x, TOOLBAR.y, TOOLBAR.width, TOOLBAR.height)) {
-      world.tool = TOOLS[i].id;
-      world.message = 'Tool: ' + TOOLS[i].label + '. Click a bed to use it.';
-      return;
-    }
-  }
-  // seed list: pick a seed (or brew nothing here — seeds are for planting)
-  for (let i = 0; i < CROP_KEYS.length; i++) {
-    const y = 218 + i * 54;
-    if (inside(point, 30, y, 228, 48)) {
-      world.selectedSeed = CROP_KEYS[i];
-      world.tool = 'plant';
-      world.message = 'Selected ' + CROPS[CROP_KEYS[i]].name + ' seeds. Click a bed to plant.';
-      return;
-    }
-  }
-  // shop BUY buttons in the harvest panel
-  for (let i = 0; i < CROP_KEYS.length; i++) {
-    const y = 222 + i * 56;
-    if (inside(point, 1196, y + 10, 48, 28)) {
-      buySeed(world, CROP_KEYS[i]);
-      return;
-    }
-  }
-  // right-side buttons
-  if (inside(point, 1020, 512, 236, 40)) { sellAll(world); return; }
-  if (inside(point, 1020, 560, 236, 40)) { makeFertilizer(world); return; }
-  if (inside(point, 1020, 632, 236, 56)) { nextDay(world); return; }
-  // a bed
-  const bed = bedAtPoint(point.x, point.y);
-  if (bed >= 0) {
-    if (world.tool === 'plant') plantAt(world, bed);
-    else if (world.tool === 'water') waterAt(world, bed);
-    else if (world.tool === 'harvest') harvestAt(world, bed);
-    else if (world.tool === 'compost') compostAt(world, bed);
-    else if (world.tool === 'fertilize') fertilizeAt(world, bed);
-    return;
-  }
+export function attachInput(state, canvas, onRestart) {
+  canvas.addEventListener('pointermove', (event) => {
+    const pos = canvasPos(event, canvas);
+    state.mouse.x = pos.x;
+    state.mouse.y = pos.y;
+    state.hoverBed = state.screen === 'play' ? bedIndexAt(pos.x, pos.y) : -1;
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    unlockAudio();
+    const pos = canvasPos(event, canvas);
+    state.mouse.x = pos.x;
+    state.mouse.y = pos.y;
+    state.mouse.down = true;
+    handleClick(state, pos.x, pos.y, onRestart);
+  });
+  window.addEventListener('pointerup', () => {
+    state.mouse.down = false;
+  });
+  window.addEventListener('keydown', (event) => {
+    if (event.repeat) return;
+    unlockAudio();
+    handleKey(state, event, onRestart);
+  });
 }
 
-/** Handle one key press. Returns nothing; mutates world and screen hooks. */
-export function handleKey(event, hooks) {
-  const world = hooks.world;
-  const key = event.key.toLowerCase();
-  if (key === 'h') {
-    hooks.setShowHelp(!hooks.showHelp);
+function handleClick(state, x, y, onRestart) {
+  if (state.screen === 'title') {
+    const b = LAYOUT.titleButton;
+    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
+      state.screen = 'play';
+      playSound('day');
+    }
     return;
   }
-  if (hooks.showHelp) {
-    hooks.setShowHelp(false);
+  if (state.screen === 'over') {
+    const b = LAYOUT.overButton;
+    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) onRestart();
     return;
   }
-  if (hooks.screen === 'title') {
-    hooks.setScreen('play');
+  if (state.helpOpen) {
+    state.helpOpen = false;
     return;
   }
-  if (key === ' ') {
-    event.preventDefault();
-    nextDay(world);
+  if (state.shopOpen || state.marketOpen) {
+    const hit = modalButtonAt(state, x, y);
+    if (hit) {
+      if (hit.action === 'close') {
+        state.shopOpen = false;
+        state.marketOpen = false;
+        playSound('click');
+      } else if (hit.action === 'buy') playSound(soundFor(buySeed(state, hit.crop)));
+      else if (hit.action === 'sell') playSound(soundFor(sellCrop(state, hit.crop, false)));
+      else if (hit.action === 'sellall') playSound(soundFor(sellAllHarvest(state)));
+      else if (hit.action === 'selljamu') playSound(soundFor(sellJamu(state)));
+    }
     return;
   }
-  if (key === 's') { sellAll(world); return; }
-  if (key === 'm') {
-    const muted = toggleMute();
-    world.message = muted ? 'Sound off. Press M to turn it back on.' : 'Sound on!';
-    return;
-  }
-  const toolIndex = ['1', '2', '3', '4', '5'].indexOf(key);
+  const toolIndex = toolIndexAt(x, y);
   if (toolIndex >= 0) {
-    world.tool = TOOLS[toolIndex].id;
-    world.message = 'Tool: ' + TOOLS[toolIndex].label + '. Click a bed to use it.';
+    state.tool = TOOLS[toolIndex].id;
+    playSound('click');
     return;
   }
-  if (CROP_KEY_FOR_SEED[key]) {
-    world.selectedSeed = CROP_KEY_FOR_SEED[key];
-    world.tool = 'plant';
-    world.message = 'Selected ' + CROPS[CROP_KEY_FOR_SEED[key]].name + ' seeds. Click a bed to plant.';
+  const seed = seedRowAt(x, y);
+  if (seed) {
+    state.selectedSeed = seed;
+    state.tool = 'plant';
+    playSound('click');
+    return;
+  }
+  const harvest = harvestCellAt(x, y);
+  if (harvest) {
+    playSound(soundFor(sellCrop(state, harvest, false)));
+    return;
+  }
+  const button = panelButtonAt(x, y);
+  if (button === 'shop') { state.shopOpen = true; playSound('click'); return; }
+  if (button === 'market') { state.marketOpen = true; playSound('click'); return; }
+  if (button === 'endday') { endDay(state); playSound('day'); return; }
+  if (button === 'order') { playSound(soundFor(fulfillOrder(state))); return; }
+  if (button === 'jamu') { playSound(soundFor(craftJamu(state))); return; }
+  if (button === 'help') { state.helpOpen = true; playSound('click'); return; }
+  const bed = bedIndexAt(x, y);
+  if (bed >= 0) {
+    playSound(soundFor(useToolOnBed(state, bed, x, y)));
+  }
+}
+
+function handleKey(state, event, onRestart) {
+  const key = event.key.toLowerCase();
+  if (state.screen === 'title') {
+    if (key === 'enter' || key === ' ') { state.screen = 'play'; playSound('day'); }
+    return;
+  }
+  if (state.screen === 'over') {
+    if (key === 'enter' || key === ' ') onRestart();
+    return;
+  }
+  if (key === 'escape') {
+    if (state.helpOpen) state.helpOpen = false;
+    else if (state.shopOpen || state.marketOpen) { state.shopOpen = false; state.marketOpen = false; }
+    return;
+  }
+  if (state.helpOpen) { state.helpOpen = false; return; }
+  if (state.shopOpen || state.marketOpen) {
+    if (key === 'b' || key === 'm') { state.shopOpen = false; state.marketOpen = false; }
+    return;
+  }
+  if (key >= '1' && key <= '4') {
+    state.tool = TOOLS[Number(key) - 1].id;
+    playSound('click');
+    return;
+  }
+  if (key === 'b') { state.shopOpen = true; playSound('click'); return; }
+  if (key === 'm') { state.marketOpen = true; playSound('click'); return; }
+  if (key === 'h') { state.helpOpen = true; playSound('click'); return; }
+  if (key === ' ' || key === 'enter') {
+    event.preventDefault();
+    endDay(state);
+    playSound('day');
   }
 }

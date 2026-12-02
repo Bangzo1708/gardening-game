@@ -1,90 +1,74 @@
-// Sunny Allotment — audio: every sound is synthesized with WebAudio.
-// No audio files, no network: short blips for planting and watering, a
-// rising arpeggio for a harvest, a little four-note jingle when the day
-// turns, and a coin sparkle when the harvest sells. M toggles mute.
-let context = null;
-let muted = false;
-let unlocked = false;
+// Tiny synthesized sound effects with WebAudio — no audio files, no network.
+// Every sound is a few oscillators; the context is created on the first
+// user gesture so browsers never block it.
+let ctx = null;
 
-/** Call once the player first presses a key or clicks: browsers only let
- * sound start after a gesture, and headless runs have no audio at all. */
-export function unlockAudio() {
-  unlocked = true;
-}
-
-export function isMuted() {
-  return muted;
-}
-
-export function toggleMute() {
-  muted = !muted;
-  return muted;
-}
-
-function audio() {
-  if (context === null) {
-    const Ctor = window.AudioContext || window.webkitAudioContext;
-    if (!Ctor) return null;
-    try {
-      context = new Ctor();
-    } catch (err) {
-      return null;
-    }
+function audioCtx() {
+  if (ctx) return ctx;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    ctx = new AC();
+  } catch {
+    return null;
   }
-  if (context.state === 'suspended') context.resume().catch(() => {});
-  return context;
+  return ctx;
 }
 
-function tone(freq, at, dur, type, volume) {
-  if (!unlocked || muted) return;
-  const ctx = audio();
-  if (ctx === null || muted) return;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.frequency.value = freq;
-  osc.type = type;
-  gain.gain.setValueAtTime(volume, ctx.currentTime + at);
-  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + at + dur);
+function tone(freq, dur, type, vol, when, slideTo) {
+  const ac = audioCtx();
+  if (!ac) return;
+  const t0 = ac.currentTime + (when || 0);
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = type || 'sine';
+  osc.frequency.setValueAtTime(freq, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(vol || 0.12, t0 + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
   osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(ctx.currentTime + at);
-  osc.stop(ctx.currentTime + at + dur + 0.02);
+  gain.connect(ac.destination);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.05);
 }
 
-export function soundPlant() {
-  tone(340, 0, 0.1, 'sine', 0.12);
-  tone(510, 0.06, 0.12, 'sine', 0.1);
+function noiseBurst(dur, vol, when) {
+  const ac = audioCtx();
+  if (!ac) return;
+  const t0 = ac.currentTime + (when || 0);
+  const len = Math.max(1, Math.floor(ac.sampleRate * dur));
+  const buf = ac.createBuffer(1, len, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  const gain = ac.createGain();
+  gain.gain.setValueAtTime(vol || 0.08, t0);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  const filter = ac.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 1800;
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(ac.destination);
+  src.start(t0);
 }
 
-export function soundWater() {
-  tone(620, 0, 0.08, 'sine', 0.09);
-  tone(480, 0.07, 0.1, 'sine', 0.09);
-  tone(760, 0.14, 0.08, 'sine', 0.07);
+/** Play one named effect: plant, water, harvest, coin, till, error, craft, day, click. */
+export function playSound(name) {
+  if (name === 'plant') { tone(520, 0.09, 'triangle', 0.14); tone(780, 0.12, 'triangle', 0.1, 0.07); return; }
+  if (name === 'water') { noiseBurst(0.28, 0.1); tone(300, 0.2, 'sine', 0.05, 0, 180); return; }
+  if (name === 'harvest') { tone(660, 0.1, 'triangle', 0.13); tone(880, 0.12, 'triangle', 0.12, 0.08); tone(1320, 0.16, 'sine', 0.08, 0.16); return; }
+  if (name === 'coin') { tone(988, 0.09, 'square', 0.06); tone(1319, 0.16, 'square', 0.06, 0.08); return; }
+  if (name === 'till') { noiseBurst(0.12, 0.12); tone(180, 0.1, 'sine', 0.08, 0, 120); return; }
+  if (name === 'craft') { tone(440, 0.1, 'sine', 0.1); tone(554, 0.1, 'sine', 0.1, 0.09); tone(659, 0.18, 'sine', 0.1, 0.18); return; }
+  if (name === 'day') { tone(523, 0.12, 'triangle', 0.1); tone(659, 0.12, 'triangle', 0.1, 0.1); tone(784, 0.22, 'triangle', 0.1, 0.2); return; }
+  if (name === 'error') { tone(160, 0.16, 'sawtooth', 0.06, 0, 110); return; }
+  tone(700, 0.05, 'sine', 0.07);
 }
 
-export function soundHarvest() {
-  tone(523, 0, 0.12, 'triangle', 0.12);
-  tone(659, 0.09, 0.12, 'triangle', 0.12);
-  tone(784, 0.18, 0.18, 'triangle', 0.12);
-}
-
-export function soundCoin() {
-  tone(988, 0, 0.1, 'square', 0.05);
-  tone(1319, 0.08, 0.16, 'square', 0.05);
-}
-
-export function soundError() {
-  tone(180, 0, 0.14, 'sawtooth', 0.06);
-}
-
-export function soundDay() {
-  tone(392, 0, 0.12, 'sine', 0.1);
-  tone(494, 0.1, 0.12, 'sine', 0.1);
-  tone(587, 0.2, 0.12, 'sine', 0.1);
-  tone(784, 0.3, 0.2, 'sine', 0.1);
-}
-
-export function soundBee() {
-  tone(880, 0, 0.07, 'sine', 0.06);
-  tone(1175, 0.06, 0.1, 'sine', 0.06);
+/** Warm the audio context up on first pointer interaction. */
+export function unlockAudio() {
+  audioCtx();
 }

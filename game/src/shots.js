@@ -1,130 +1,125 @@
-// Sunny Allotment — shots: the screenshot scenes behind ?shot=.
-// Each scene plays the real rules forward from a fresh world: it plants a
-// pattern of crops, tends the beds every morning (watering anything thirsty)
-// and steps through days, so the frame is what a real garden looks like at
-// that point — and the same seed always grows the same frame. The cover
-// shows every feature at once: beds at all four growth stages, Mira with
-// her watering can, the seed and harvest inventories, and the season
-// calendar. The other scenes each show something different: a big harvest,
-// a rainy autumn day, and the first snow of winter.
-import { CROP_KEYS, CROPS, GRID, STAGE_COUNT } from './config.js';
-import {
-  emptyBed, freshWorld, harvestAt, nextDay, plantAt, sellAll, waterAt,
-} from './world.js';
+// Screenshot scenes behind ?shot=cover|plant|harvest|market. Each scene builds a
+// real game state through the same state factory the game itself uses, then
+// sets beds, inventory and weather to a fixed, hand-chosen moment, so the
+// frame is exactly what a player sees at that point in a real game —
+// and the same shot always renders the same frame.
+import { createState, addDroplets, addFloat } from './garden.js';
+import { weatherForDay, pricesForDay, orderForDay } from './seasons.js';
 
-const PATTERN = [
-  'lettuce', 'carrot', 'tomato', 'sunflower', 'pumpkin', 'carrot',
-  'tomato', 'pumpkin', 'lettuce', 'carrot', 'sunflower', 'tomato',
-  'carrot', 'tomato', 'pumpkin', 'lettuce', 'sunflower', 'carrot',
-  'pumpkin', 'lettuce', 'carrot', 'tomato', 'pumpkin', 'sunflower',
-];
-
-function plantPattern(world) {
-  for (let i = 0; i < GRID.cols * GRID.rows; i++) {
-    world.selectedSeed = PATTERN[i];
-    plantAt(world, i);
-  }
+/** Put a bed into a fixed state: crop, growth 0..1 and moisture. */
+function setBed(state, index, crop, growth, water) {
+  const bed = state.beds[index];
+  bed.tilled = true;
+  bed.crop = crop;
+  bed.growth = growth;
+  bed.water = water;
+  bed.dryDays = 0;
 }
 
-function tendMorning(world) {
-  // Water every planted bed that is thirsty, then end the day.
-  for (let i = 0; i < world.beds.length; i++) {
-    const bed = world.beds[i];
-    if (bed.crop && bed.water < 2 && world.water > 0) waterAt(world, i);
-  }
-  nextDay(world);
-}
-
-function playDays(world, days) {
-  for (let d = 0; d < days; d++) tendMorning(world);
-}
-
-function harvestRipe(world, limit) {
-  let done = 0;
-  for (let i = 0; i < world.beds.length && done < limit; i++) {
-    const bed = world.beds[i];
-    if (bed.crop && bed.stage === STAGE_COUNT - 1) {
-      harvestAt(world, i);
-      done += 1;
-    }
-  }
-  return done;
-}
-
-function replantEmpty(world) {
-  for (let i = 0; i < world.beds.length; i++) {
-    if (!world.beds[i].crop) {
-      world.selectedSeed = PATTERN[i];
-      if (world.seeds[PATTERN[i]] > 0) plantAt(world, i);
-    }
-  }
-}
-
-function stageCover(world) {
-  plantPattern(world);
-  playDays(world, 4);
-  harvestRipe(world, 4);
-  sellAll(world);
-  replantEmpty(world);
-  playDays(world, 2);
-  harvestRipe(world, 5); // a full basket to show, without selling it
-  replantEmpty(world); // the harvested beds show fresh sprouts
-  world.tool = 'water';
-  world.selectedSeed = 'tomato';
-  world.message = 'Water the tomatoes — the pumpkins are almost ripe!';
-}
-
-function stageHarvest(world) {
-  plantPattern(world);
-  playDays(world, 9);
-  harvestRipe(world, 3);
-  replantEmpty(world);
-  world.tool = 'harvest';
-  world.selectedSeed = 'pumpkin';
-  world.message = 'A big harvest morning — the baskets are overflowing!';
-}
-
-function stageRain(world) {
-  plantPattern(world);
-  playDays(world, 14); // into Autumn
-  world.weather = 'rainy';
-  world.bees = 0; // the rain keeps the bees home today
-  world.water = 10;
-  for (const bed of world.beds) {
-    if (bed.crop) bed.water = 2;
-  }
-  world.tool = 'water';
-  world.selectedSeed = 'pumpkin';
-  world.message = 'Autumn rain — every bed waters itself today. Free water!';
-}
-
-function stageWinter(world) {
-  plantPattern(world);
-  playDays(world, 21); // into Winter
-  harvestRipe(world, 4);
-  sellAll(world);
-  replantEmpty(world);
-  harvestRipe(world, 2); // a little basket left to show, unsold
-  world.tool = 'plant';
-  world.selectedSeed = 'carrot';
-  world.message = 'First snow of Winter — hardy carrots still grow under it.';
+function baseForDay(state, day) {
+  state.day = day;
+  state.weather = weatherForDay(day);
+  state.prices = pricesForDay(day);
+  state.order = orderForDay(day);
+  state.screen = 'play';
+  state.messageT = 0;
+  state.message = '';
 }
 
 /**
- * Set `world` to the named scene and return the screen to draw.
- * Unknown names stage the cover.
+ * Stage one named scene and return the state to render. Any other name is
+ * the cover. Scenes are chosen so each screenshot shows something different
+ * while the cover shows everything at once.
  */
-export function stageShot(name, seed) {
-  const world = freshWorld(seed);
-  // The staged garden starts with a full seed box, as a gardener who has
-  // been playing for a while would: the scenes show a garden in full swing.
-  for (const key of CROP_KEYS) world.seeds[key] = 12;
-  world.coins = 60;
-  if (name === 'harvest') stageHarvest(world);
-  else if (name === 'rain') stageRain(world);
-  else if (name === 'winter') stageWinter(world);
-  else stageCover(world);
-  return { world, screen: 'play' };
+export function stageShot(name) {
+  const state = createState();
+  if (name === 'plant') {
+    baseForDay(state, 4);
+    state.coins = 82;
+    state.tool = 'plant';
+    state.selectedSeed = 'tomat';
+    state.shopOpen = true;
+    state.seeds = { cabai: 2, tomat: 1, wortel: 4, jagung: 1, kunyit: 0, jahe: 1 };
+    setBed(state, 0, 'cabai', 0.45, 0.8);
+    setBed(state, 1, 'wortel', 0.8, 0.6);
+    setBed(state, 2, 'tomat', 0.2, 0.9);
+    setBed(state, 4, 'kunyit', 0.1, 0.5);
+    state.beds[3].tilled = true;
+    state.beds[5].tilled = true;
+    state.beds[6].tilled = true;
+    state.mouse = { x: 330, y: 320, down: false };
+    state.hoverBed = 3;
+    return state;
+  }
+  if (name === 'harvest') {
+    baseForDay(state, 20);
+    state.coins = 236;
+    state.tool = 'harvest';
+    state.seeds = { cabai: 1, tomat: 2, wortel: 2, jagung: 0, kunyit: 1, jahe: 0 };
+    state.harvest = { cabai: 8, tomat: 5, wortel: 6, jagung: 3, kunyit: 2, jahe: 2 };
+    state.jamu = 2;
+    state.order = { crop: 'jagung', qty: 3, reward: 68, done: false };
+    setBed(state, 0, 'cabai', 1, 0.7);
+    setBed(state, 1, 'tomat', 1, 0.6);
+    setBed(state, 2, 'wortel', 1, 0.8);
+    setBed(state, 3, 'jagung', 1, 0.5);
+    setBed(state, 4, 'kunyit', 0.7, 0.9);
+    setBed(state, 5, 'jahe', 1, 0.6);
+    setBed(state, 6, 'cabai', 0.5, 0.7);
+    setBed(state, 8, 'wortel', 0.3, 0.4);
+    state.beds[7].tilled = true;
+    state.stats = { planted: 34, harvested: 58, earned: 312, watered: 41 };
+    addFloat(state, 330, 200, '+3 Jagung', '#aeea00');
+    addFloat(state, 130, 300, '+2 Cabai', '#aeea00');
+    state.mouse = { x: 750, y: 200, down: false };
+    state.hoverBed = 3;
+    return state;
+  }
+  if (name === 'market') {
+    baseForDay(state, 8);
+    state.weather = 'rain';
+    state.coins = 174;
+    state.tool = 'water';
+    state.marketOpen = true;
+    state.seeds = { cabai: 3, tomat: 1, wortel: 2, jagung: 2, kunyit: 1, jahe: 1 };
+    state.harvest = { cabai: 6, tomat: 4, wortel: 7, jagung: 2, kunyit: 3, jahe: 2 };
+    state.jamu = 1;
+    state.order = { crop: 'wortel', qty: 4, reward: 42, done: false };
+    setBed(state, 0, 'cabai', 0.9, 1);
+    setBed(state, 1, 'tomat', 0.6, 1);
+    setBed(state, 2, 'wortel', 1, 1);
+    setBed(state, 4, 'kunyit', 0.4, 1);
+    setBed(state, 5, 'jahe', 0.55, 1);
+    setBed(state, 6, 'jagung', 0.75, 1);
+    state.stats = { planted: 18, harvested: 26, earned: 148, watered: 22 };
+    state.mouse = { x: 640, y: 360, down: false };
+    return state;
+  }
+  // Cover: the whole game at a glance — beds at every growth stage, the
+  // watering can in hand over a bed, seed and harvest inventory full,
+  // the season calendar on screen, a live order and plenty of coins.
+  baseForDay(state, 16);
+  state.coins = 148;
+  state.tool = 'water';
+  state.seeds = { cabai: 4, tomat: 2, wortel: 5, jagung: 1, kunyit: 2, jahe: 1 };
+  state.harvest = { cabai: 6, tomat: 3, wortel: 4, jagung: 0, kunyit: 1, jahe: 0 };
+  state.jamu = 1;
+  state.order = { crop: 'tomat', qty: 3, reward: 54, done: false };
+  setBed(state, 0, 'cabai', 1, 0.7);
+  setBed(state, 1, 'tomat', 0.7, 0.8);
+  setBed(state, 2, 'wortel', 1, 0.6);
+  setBed(state, 3, 'jagung', 0.6, 0.9);
+  setBed(state, 4, 'kunyit', 0.15, 0.5);
+  setBed(state, 5, 'jahe', 0.55, 0.7);
+  setBed(state, 6, 'cabai', 0.05, 0.4);
+  setBed(state, 7, 'tomat', 1, 0.6);
+  setBed(state, 8, 'wortel', 0.35, 0.8);
+  setBed(state, 9, 'jagung', 1, 0.5);
+  setBed(state, 10, 'kunyit', 0.05, 0.6);
+  state.beds[11].tilled = true;
+  state.stats = { planted: 27, harvested: 41, earned: 203, watered: 33 };
+  state.mouse = { x: 540, y: 330, down: true };
+  state.hoverBed = 6;
+  addDroplets(state, 540, 330);
+  return state;
 }
-
-export { CROPS, CROP_KEYS, emptyBed };
